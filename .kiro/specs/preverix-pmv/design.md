@@ -4,13 +4,12 @@
 
 ### Nivel 1: Diagrama de Contexto
 ```mermaid
-C4Context
-    title Diagrama de Contexto — PMV PREVERIX
-    Person(usuario, "Responsable Comercial (Proveedor FRP)", "Gestiona el expediente de Minera Las Bambas, carga fuentes oficiales y revisa el plan R01.")
-    System(preverix, "Motor PREVERIX (PMV)", "Sistema de inteligencia comercial B2B que estructura evidencias verificables, audita vacíos y orienta la ruta hacia la primera RFQ.")
-    System_Ext(gemini, "API de Google Gemini", "Servicio externo de IA para extracción estructurada en JSON y razonamiento estratégico.")
-    System_Ext(fuentes_ext, "Fuentes Públicas Oficiales", "Memorias anuales, portal de proveedores y comunicados públicos de Minera Las Bambas (consulta manual).")
+flowchart LR
+    usuario(["👤 Responsable Comercial<br/>(Proveedor FRP)"])
+    preverix["🔷 Motor PREVERIX (PMV)<br/>Inteligencia Comercial B2B"]
+    gemini["☁️ API de Google Gemini<br/>Extracción JSON y Estrategia"]
+    fuentes["📄 Fuentes Públicas Oficiales<br/>Minera Las Bambas"]
 
-    Rel(usuario, preverix, "Registra fuentes, revisa directorio, ejecuta auditoría y exporta reporte", "HTTPS / Navegador")
-    Rel(fuentes_ext, usuario, "Provee documentos públicos oficiales", "Lectura manual")
-    Rel(preverix, gemini, "Envía textos delimitados y consultas estructuradas", "HTTPS / JSON")
+    fuentes -->|"Lectura manual"| usuario
+    usuario -->|"Registra fuentes y revisa plan R01<br/>(HTTPS / Navegador)"| preverix
+    preverix <-->|"Textos delimitados y JSON<br/>(HTTPS / REST)"| gemini
