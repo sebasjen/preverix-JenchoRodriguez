@@ -5,3 +5,5 @@ Thumbs.db
 vendor/
 __pycache__/
 *.pyc
+
+app/config.php
