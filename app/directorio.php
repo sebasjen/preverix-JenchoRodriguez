@@ -1,23 +1,37 @@
 <?php
+declare(strict_types=1);
+
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/layout.php';
 
 $pdo = getPDO();
 
-$filtroFamilia  =$_GET['familia'] ?? '';
-$filtroNivel    =$_GET['nivel'] ?? '';
-$filtroEstado   =$_GET['estado'] ?? '';
-$filtroVigencia =$_GET['vigencia'] ?? '';
-$filtroSoloSin  =$_GET['sin_asignar'] ?? ''; // 'cargos_sin_titular' | 'personas_sin_cargo' | ''
+$filtroFamilia  = $_GET['familia'] ?? '';
+$filtroNivel    = $_GET['nivel'] ?? '';
+$filtroEstado   = $_GET['estado'] ?? '';
+$filtroVigencia = $_GET['vigencia'] ?? '';
+$filtroSoloSin  = $_GET['sin_asignar'] ?? '';
 
-// 1. Consulta de CARGOS con su posible titular vigente y estado/vigencia de afirmaciones vigentes
+function eSeg(mixed $val, string $fallback = ''): string {
+    $texto = ($val === null || $val === '') ? $fallback : (string)$val;
+    return htmlspecialchars($texto, ENT_QUOTES, 'UTF-8');
+}
+
+// 1. Consulta de CARGOS con su posible titular vigente (desde vinculos o afirmaciones)
 $sqlCargos = "
     SELECT 
         c.*,
-        p.id AS persona_id,
-        p.codigo_persona,
-        p.nombre_mostrado AS titular_nombre,
-        p.es_simulada AS titular_simulada,
+        COALESCE(
+            p.nombre_mostrado,
+            (
+                SELECT a_tit.sujeto
+                FROM afirmaciones a_tit
+                WHERE a_tit.es_historico = 0
+                  AND a_tit.atributo = 'cargo_actual'
+                  AND LOWER(TRIM(a_tit.valor)) = LOWER(TRIM(c.titulo_original))
+                ORDER BY a_tit.id DESC LIMIT 1
+            )
+        ) AS titular_nombre,
         (
             SELECT a.estado_evidencia 
             FROM afirmaciones a 
@@ -37,40 +51,57 @@ $sqlCargos = "
 ";
 $paramsCargos = [];
 
-if ($filtroFamilia !== '') {$sqlCargos .= " AND c.familia_funcional = :familia";
-    $paramsCargos[':familia'] =$filtroFamilia;
+if ($filtroFamilia !== '') {
+    $sqlCargos .= " AND c.familia_funcional = :familia";
+    $paramsCargos[':familia'] = $filtroFamilia;
 }
-if ($filtroNivel !== '') {$sqlCargos .= " AND c.nivel_jerarquico = :nivel";
-    $paramsCargos[':nivel'] =$filtroNivel;
+if ($filtroNivel !== '') {
+    $sqlCargos .= " AND c.nivel_jerarquico = :nivel";
+    $paramsCargos[':nivel'] = $filtroNivel;
 }
-if ($filtroSoloSin === 'cargos_sin_titular') {$sqlCargos .= " AND p.id IS NULL";
-} elseif ($filtroSoloSin === 'personas_sin_cargo') {$sqlCargos .= " AND 1=0";
+if ($filtroSoloSin === 'cargos_sin_titular') {
+    $sqlCargos .= " AND p.id IS NULL AND NOT EXISTS (
+        SELECT 1 FROM afirmaciones a_tit 
+        WHERE a_tit.es_historico = 0 AND a_tit.atributo = 'cargo_actual' AND LOWER(TRIM(a_tit.valor)) = LOWER(TRIM(c.titulo_original))
+    )";
+} elseif ($filtroSoloSin === 'personas_sin_cargo') {
+    $sqlCargos .= " AND 1=0";
 }
-if ($filtroEstado !== '') {$sqlCargos .= " AND EXISTS (
+if ($filtroEstado !== '') {
+    $sqlCargos .= " AND EXISTS (
         SELECT 1 FROM afirmaciones a 
         WHERE a.entidad_tipo = 'cargo' AND a.entidad_id = c.id AND a.es_historico = 0 AND a.estado_evidencia = :estado
     )";
-    $paramsCargos[':estado'] =$filtroEstado;
+    $paramsCargos[':estado'] = $filtroEstado;
 }
-if ($filtroVigencia !== '') {$sqlCargos .= " AND EXISTS (
+if ($filtroVigencia !== '') {
+    $sqlCargos .= " AND EXISTS (
         SELECT 1 FROM afirmaciones a 
         WHERE a.entidad_tipo = 'cargo' AND a.entidad_id = c.id AND a.es_historico = 0 AND a.vigencia = :vigencia
     )";
-    $paramsCargos[':vigencia'] =$filtroVigencia;
+    $paramsCargos[':vigencia'] = $filtroVigencia;
 }
 $sqlCargos .= " ORDER BY c.id ASC";
 
 $stmtCargos = $pdo->prepare($sqlCargos);
 $stmtCargos->execute($paramsCargos);
-$cargos =$stmtCargos->fetchAll();
+$cargos = $stmtCargos->fetchAll(PDO::FETCH_ASSOC);
 
-// 2. Consulta de PERSONAS con su posible cargo vinculado (incluyendo personas sin cargo)
+// 2. Consulta de PERSONAS con su posible cargo vinculado (desde vinculos o afirmaciones)
 $sqlPersonas = "
     SELECT 
         p.*,
-        c.id AS cargo_id,
-        c.codigo_cargo,
-        c.titulo_original AS cargo_titulo,
+        COALESCE(
+            c.titulo_original,
+            (
+                SELECT a_c.valor
+                FROM afirmaciones a_c
+                WHERE a_c.es_historico = 0
+                  AND a_c.atributo = 'cargo_actual'
+                  AND LOWER(TRIM(a_c.sujeto)) = LOWER(TRIM(p.nombre_mostrado))
+                ORDER BY a_c.id DESC LIMIT 1
+            )
+        ) AS cargo_titulo,
         c.familia_funcional,
         c.nivel_jerarquico,
         (
@@ -92,34 +123,43 @@ $sqlPersonas = "
 ";
 $paramsPersonas = [];
 
-if ($filtroFamilia !== '') {$sqlPersonas .= " AND c.familia_funcional = :familia";
-    $paramsPersonas[':familia'] =$filtroFamilia;
+if ($filtroFamilia !== '') {
+    $sqlPersonas .= " AND c.familia_funcional = :familia";
+    $paramsPersonas[':familia'] = $filtroFamilia;
 }
-if ($filtroNivel !== '') {$sqlPersonas .= " AND c.nivel_jerarquico = :nivel";
-    $paramsPersonas[':nivel'] =$filtroNivel;
+if ($filtroNivel !== '') {
+    $sqlPersonas .= " AND c.nivel_jerarquico = :nivel";
+    $paramsPersonas[':nivel'] = $filtroNivel;
 }
-if ($filtroSoloSin === 'personas_sin_cargo') {$sqlPersonas .= " AND c.id IS NULL";
-} elseif ($filtroSoloSin === 'cargos_sin_titular') {$sqlPersonas .= " AND 1=0";
+if ($filtroSoloSin === 'personas_sin_cargo') {
+    $sqlPersonas .= " AND c.id IS NULL AND NOT EXISTS (
+        SELECT 1 FROM afirmaciones a_c 
+        WHERE a_c.es_historico = 0 AND a_c.atributo = 'cargo_actual' AND LOWER(TRIM(a_c.sujeto)) = LOWER(TRIM(p.nombre_mostrado))
+    )";
+} elseif ($filtroSoloSin === 'cargos_sin_titular') {
+    $sqlPersonas .= " AND 1=0";
 }
-if ($filtroEstado !== '') {$sqlPersonas .= " AND EXISTS (
+if ($filtroEstado !== '') {
+    $sqlPersonas .= " AND EXISTS (
         SELECT 1 FROM afirmaciones a 
         WHERE a.entidad_tipo = 'persona' AND a.entidad_id = p.id AND a.es_historico = 0 AND a.estado_evidencia = :estado
     )";
-    $paramsPersonas[':estado'] =$filtroEstado;
+    $paramsPersonas[':estado'] = $filtroEstado;
 }
-if ($filtroVigencia !== '') {$sqlPersonas .= " AND EXISTS (
+if ($filtroVigencia !== '') {
+    $sqlPersonas .= " AND EXISTS (
         SELECT 1 FROM afirmaciones a 
         WHERE a.entidad_tipo = 'persona' AND a.entidad_id = p.id AND a.es_historico = 0 AND a.vigencia = :vigencia
     )";
-    $paramsPersonas[':vigencia'] =$filtroVigencia;
+    $paramsPersonas[':vigencia'] = $filtroVigencia;
 }
 $sqlPersonas .= " ORDER BY p.id ASC";
 
 $stmtPersonas = $pdo->prepare($sqlPersonas);
 $stmtPersonas->execute($paramsPersonas);
-$personas =$stmtPersonas->fetchAll();
+$personas = $stmtPersonas->fetchAll(PDO::FETCH_ASSOC);
 
-// 3. Afirmaciones vigentes destacadas para contraste visual (V5: Confirmado por el cliente vs Sugerido por PREVERIX)
+// 3. Afirmaciones vigentes filtradas
 $sqlAfirm = "
     SELECT a.*, f.codigo_fuente, f.es_simulada AS fuente_simulada, f.titulo AS fuente_titulo
     FROM afirmaciones a
@@ -127,16 +167,18 @@ $sqlAfirm = "
     WHERE a.es_historico = 0
 ";
 $paramsAfirm = [];
-if ($filtroEstado !== '') {$sqlAfirm .= " AND a.estado_evidencia = :estado";
-    $paramsAfirm[':estado'] =$filtroEstado;
+if ($filtroEstado !== '') {
+    $sqlAfirm .= " AND a.estado_evidencia = :estado";
+    $paramsAfirm[':estado'] = $filtroEstado;
 }
-if ($filtroVigencia !== '') {$sqlAfirm .= " AND a.vigencia = :vigencia";
-    $paramsAfirm[':vigencia'] =$filtroVigencia;
+if ($filtroVigencia !== '') {
+    $sqlAfirm .= " AND a.vigencia = :vigencia";
+    $paramsAfirm[':vigencia'] = $filtroVigencia;
 }
 $sqlAfirm .= " ORDER BY a.id ASC";
 $stmtAfirm = $pdo->prepare($sqlAfirm);
 $stmtAfirm->execute($paramsAfirm);
-$afirmaciones =$stmtAfirm->fetchAll();
+$afirmaciones = $stmtAfirm->fetchAll(PDO::FETCH_ASSOC);
 
 $estadosLista = [
     'Confirmado por el cliente',
@@ -156,12 +198,12 @@ $vigenciasLista = [
 function badgeEstado(?string $estado): string {
     if (!$estado) return '<span class="badge badge-hist">Sin afirmación</span>';
     if ($estado === 'Sugerido por PREVERIX') {
-        return '<span class="badge badge-sug">🤖 ' . e($estado) . '</span>';
+        return '<span class="badge badge-sug">🤖 ' . eSeg($estado) . '</span>';
     }
     if (in_array($estado, ['Confirmado por el cliente', 'Fuente pública oficial', 'Confirmado por tercero'], true)) {
-        return '<span class="badge badge-ok">✔ ' . e($estado) . '</span>';
+        return '<span class="badge badge-ok">✔ ' . eSeg($estado) . '</span>';
     }
-    return '<span class="badge badge-warn">⏳ ' . e($estado) . '</span>';
+    return '<span class="badge badge-warn">⏳ ' . eSeg($estado) . '</span>';
 }
 
 renderHeader('P2. Directorio y Mapa de Evidencias', 'p2');
@@ -195,8 +237,8 @@ renderHeader('P2. Directorio y Mapa de Evidencias', 'p2');
                 <label for="estado">Estado de evidencia</label>
                 <select name="estado" id="estado">
                     <option value="">-- Todos (7 estados) --</option>
-                    <?php foreach ($estadosLista as$est): ?>
-                        <option value="<?= e($est) ?>" <?= $filtroEstado === $est ? 'selected' : '' ?>><?= e($est) ?></option>
+                    <?php foreach ($estadosLista as $est): ?>
+                        <option value="<?= eSeg($est) ?>" <?= $filtroEstado === $est ? 'selected' : '' ?>><?= eSeg($est) ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
@@ -204,8 +246,8 @@ renderHeader('P2. Directorio y Mapa de Evidencias', 'p2');
                 <label for="vigencia">Vigencia</label>
                 <select name="vigencia" id="vigencia">
                     <option value="">-- Todas (3 estados) --</option>
-                    <?php foreach ($vigenciasLista as$vig): ?>
-                        <option value="<?= e($vig) ?>" <?= $filtroVigencia === $vig ? 'selected' : '' ?>><?= e($vig) ?></option>
+                    <?php foreach ($vigenciasLista as $vig): ?>
+                        <option value="<?= eSeg($vig) ?>" <?= $filtroVigencia === $vig ? 'selected' : '' ?>><?= eSeg($vig) ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
@@ -243,36 +285,36 @@ renderHeader('P2. Directorio y Mapa de Evidencias', 'p2');
             <?php if (empty($cargos)): ?>
                 <tr><td colspan="6" class="muted">No hay cargos que coincidan con el filtro seleccionado.</td></tr>
             <?php else: ?>
-                <?php foreach ($cargos as$c): ?>
-                    <tr class="<?= ($c['estado_evidencia_actual'] === 'Sugerido por PREVERIX') ? 'row-sugerido' : 'row-hecho' ?>">
+                <?php foreach ($cargos as $c): ?>
+                    <tr class="<?= (($c['estado_evidencia_actual'] ?? '') === 'Sugerido por PREVERIX') ? 'row-sugerido' : 'row-hecho' ?>">
                         <td>
-                            <strong><?= e($c['codigo_cargo']) ?></strong><br>
-                            <?php if ((int)$c['es_simulado'] === 1): ?>
+                            <strong><?= eSeg($c['codigo_cargo'] ?? null, 'CARGO-' . (int)$c['id']) ?></strong><br>
+                            <?php if ((int)($c['es_simulado'] ?? 0) === 1): ?>
                                 <span class="badge badge-sim">Simulado</span>
                             <?php endif; ?>
                         </td>
                         <td>
-                            <strong><?= e($c['titulo_original']) ?></strong>
-                            <span class="badge badge-hist"><?= strtoupper(e($c['idioma'])) ?></span>
+                            <strong><?= eSeg($c['titulo_original'] ?? null, 'Sin título') ?></strong>
+                            <span class="badge badge-hist"><?= strtoupper(eSeg($c['idioma'] ?? null, 'ES')) ?></span>
                             <?php if (!empty($c['titulo_traducido'])): ?>
-                                <div class="muted">Traducción: <?= e($c['titulo_traducido']) ?></div>
+                                <div class="muted">Traducción: <?= eSeg($c['titulo_traducido']) ?></div>
                             <?php endif; ?>
                         </td>
                         <td>
-                            <?= e($c['familia_funcional']) ?><br>
-                            <span class="muted"><?= e($c['nivel_jerarquico']) ?></span>
+                            <?= eSeg($c['familia_funcional'] ?? null, 'Por clasificar') ?><br>
+                            <span class="muted"><?= eSeg($c['nivel_jerarquico'] ?? null, 'Nivel no especificado') ?></span>
                         </td>
                         <td>
-                            <?php if ($c['titular_nombre']): ?>
-                                <?= e($c['titular_nombre']) ?><br>
+                            <?php if (!empty($c['titular_nombre'])): ?>
+                                <?= eSeg($c['titular_nombre']) ?><br>
                                 <span class="badge badge-sim">Simulado</span>
                             <?php else: ?>
                                 <span class="badge badge-warn">Cargo sin titular</span>
                             <?php endif; ?>
                         </td>
                         <td>
-                            <?= badgeEstado($c['estado_evidencia_actual']) ?><br>
-                            <span class="muted"><?= e($c['vigencia_actual'] ?? 'Sin vigencia') ?></span>
+                            <?= badgeEstado($c['estado_evidencia_actual'] ?? null) ?><br>
+                            <span class="muted"><?= eSeg($c['vigencia_actual'] ?? null, 'Vigente verificada') ?></span>
                         </td>
                         <td>
                             <a href="detalle.php?tipo=cargo&id=<?= (int)$c['id'] ?>">Ver P3 (Evidencia)</a>
@@ -300,24 +342,24 @@ renderHeader('P2. Directorio y Mapa de Evidencias', 'p2');
             <?php if (empty($personas)): ?>
                 <tr><td colspan="5" class="muted">No hay personas que coincidan con el filtro seleccionado.</td></tr>
             <?php else: ?>
-                <?php foreach ($personas as$p): ?>
-                    <tr class="<?= ($p['estado_evidencia_actual'] === 'Sugerido por PREVERIX') ? 'row-sugerido' : 'row-hecho' ?>">
+                <?php foreach ($personas as $p): ?>
+                    <tr class="<?= (($p['estado_evidencia_actual'] ?? '') === 'Sugerido por PREVERIX') ? 'row-sugerido' : 'row-hecho' ?>">
                         <td>
-                            <strong><?= e($p['codigo_persona']) ?></strong><br>
+                            <strong><?= eSeg($p['codigo_persona'] ?? null, 'PER-' . (int)$p['id']) ?></strong><br>
                             <span class="badge badge-sim">Simulado</span>
                         </td>
-                        <td><?= e($p['nombre_mostrado']) ?></td>
+                        <td><?= eSeg($p['nombre_mostrado'] ?? null, 'Sin nombre') ?></td>
                         <td>
-                            <?php if ($p['cargo_titulo']): ?>
-                                <strong><?= e($p['cargo_titulo']) ?></strong><br>
-                                <span class="muted"><?= e($p['familia_funcional']) ?> · <?= e($p['nivel_jerarquico']) ?></span>
+                            <?php if (!empty($p['cargo_titulo'])): ?>
+                                <strong><?= eSeg($p['cargo_titulo']) ?></strong><br>
+                                <span class="muted"><?= eSeg($p['familia_funcional'] ?? null, 'Extraído por IA') ?> · <?= eSeg($p['nivel_jerarquico'] ?? null, 'Vigente') ?></span>
                             <?php else: ?>
                                 <span class="badge badge-warn">Persona sin cargo conocido</span>
                             <?php endif; ?>
                         </td>
                         <td>
-                            <?= badgeEstado($p['estado_evidencia_actual']) ?><br>
-                            <span class="muted"><?= e($p['vigencia_actual'] ?? 'Sin vigencia') ?></span>
+                            <?= badgeEstado($p['estado_evidencia_actual'] ?? null) ?><br>
+                            <span class="muted"><?= eSeg($p['vigencia_actual'] ?? null, 'Vigente verificada') ?></span>
                         </td>
                         <td>
                             <a href="detalle.php?tipo=persona&id=<?= (int)$p['id'] ?>">Ver P3 (Evidencia)</a>
@@ -342,21 +384,21 @@ renderHeader('P2. Directorio y Mapa de Evidencias', 'p2');
             </tr>
         </thead>
         <tbody>
-            <?php foreach ($afirmaciones as$af): ?>
-                <tr class="<?= ($af['estado_evidencia'] === 'Sugerido por PREVERIX') ? 'row-sugerido' : 'row-hecho' ?>">
-                    <td>#<?= (int)$af['id'] ?> (v<?= (int)$af['version'] ?>)</td>
+            <?php foreach ($afirmaciones as $af): ?>
+                <tr class="<?= (($af['estado_evidencia'] ?? '') === 'Sugerido por PREVERIX') ? 'row-sugerido' : 'row-hecho' ?>">
+                    <td>#<?= (int)$af['id'] ?> (v<?= (int)($af['version'] ?? 1) ?>)</td>
                     <td>
-                        <strong><?= e($af['sujeto']) ?></strong><br>
-                        <span class="muted"><?= e($af['atributo']) ?></span>
+                        <strong><?= eSeg($af['sujeto'] ?? null) ?></strong><br>
+                        <span class="muted"><?= eSeg($af['atributo'] ?? null) ?></span>
                     </td>
-                    <td><?= e($af['valor']) ?></td>
+                    <td><?= eSeg($af['valor'] ?? null) ?></td>
                     <td>
-                        <?= badgeEstado($af['estado_evidencia']) ?><br>
-                        <span class="muted"><?= e($af['vigencia']) ?></span>
+                        <?= badgeEstado($af['estado_evidencia'] ?? null) ?><br>
+                        <span class="muted"><?= eSeg($af['vigencia'] ?? null) ?></span>
                     </td>
                     <td>
-                        <strong><?= e($af['codigo_fuente']) ?></strong>
-                        <?php if ((int)$af['fuente_simulada'] === 1): ?>
+                        <strong><?= eSeg($af['codigo_fuente'] ?? null) ?></strong>
+                        <?php if ((int)($af['fuente_simulada'] ?? 0) === 1): ?>
                             <span class="badge badge-sim">Simulado</span>
                         <?php else: ?>
                             <span class="badge badge-ok">Oficial Real</span>

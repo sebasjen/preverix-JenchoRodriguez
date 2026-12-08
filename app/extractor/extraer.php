@@ -5,7 +5,7 @@ require_once __DIR__ . '/../db.php';
 require_once __DIR__ . '/gemini_client.php';
 require_once __DIR__ . '/verificador.php';
 
-function resolverEntidadId(PDO $pdo, string $sujetoTipo, string $sujetoNombre): array
+function resolverEntidadId(PDO $pdo, string $sujetoTipo, string $sujetoNombre, ?string $tituloTraducido = null): array
 {
     $tipoNormalizado = strtolower(trim($sujetoTipo));
     $nombreLimpio = trim($sujetoNombre);
@@ -23,12 +23,14 @@ function resolverEntidadId(PDO $pdo, string $sujetoTipo, string $sujetoNombre): 
 
     $colsInfo = $pdo->query("SHOW COLUMNS FROM `{$tabla}`")->fetchAll(PDO::FETCH_ASSOC);
     $columnaNombre = null;
+    $columnasDisponibles = [];
     $columnasObligatoriasExtra = [];
 
-    $candidatas = ['nombre', 'nombre_completo', 'razon_social', 'titulo', 'nombre_cargo', 'cargo', 'denominacion', 'descripcion'];
+    $candidatas = ['nombre', 'nombre_mostrado', 'nombre_completo', 'razon_social', 'titulo_original', 'titulo', 'nombre_cargo', 'cargo', 'denominacion', 'descripcion'];
 
     foreach ($colsInfo as $col) {
         $field = $col['Field'];
+        $columnasDisponibles[] = $field;
         if ($field === 'id') {
             continue;
         }
@@ -57,16 +59,29 @@ function resolverEntidadId(PDO $pdo, string $sujetoTipo, string $sujetoNombre): 
         }
     }
 
+    if ($entidadTipo === 'cargo' && $tituloTraducido !== null && trim($tituloTraducido) !== '') {
+        if (in_array('titulo_traducido', $columnasDisponibles, true)) {
+            $columnasObligatoriasExtra['titulo_traducido'] = trim($tituloTraducido);
+        }
+        if (in_array('idioma', $columnasDisponibles, true)) {
+            $columnasObligatoriasExtra['idioma'] = 'en';
+        }
+    }
+
     // 1. Buscar si ya existe en la tabla
     $stmt = $pdo->prepare("SELECT id FROM `{$tabla}` WHERE LOWER(`{$columnaNombre}`) = LOWER(?) LIMIT 1");
     $stmt->execute([$nombreLimpio]);
     $id = $stmt->fetchColumn();
 
     if ($id) {
+        if ($entidadTipo === 'cargo' && !empty($columnasObligatoriasExtra['titulo_traducido'])) {
+            $upd = $pdo->prepare("UPDATE cargos SET titulo_traducido = ?, idioma = 'en' WHERE id = ? AND (titulo_traducido IS NULL OR titulo_traducido = '')");
+            $upd->execute([$columnasObligatoriasExtra['titulo_traducido'], (int)$id]);
+        }
         return ['entidad_tipo' => $entidadTipo, 'entidad_id' => (int)$id];
     }
 
-    // 2. Intentar insertar; si la tabla tiene un CHECK constraint (ej. chk_persona_demo), reutilizar un registro existente válido
+    // 2. Intentar insertar; si la tabla tiene un CHECK constraint, reutilizar un registro existente válido
     try {
         $camposInsert = array_merge([$columnaNombre => $nombreLimpio], $columnasObligatoriasExtra);
         $colsSql = implode(', ', array_map(fn($c) => "`{$c}`", array_keys($camposInsert)));
@@ -83,6 +98,25 @@ function resolverEntidadId(PDO $pdo, string $sujetoTipo, string $sujetoNombre): 
         }
         throw $e;
     }
+}
+
+function normalizarEstadoCatalogo(string $estadoRaw, string $tipoFuente): string
+{
+    $validos = [
+        'Confirmado por el cliente',
+        'Fuente pública oficial',
+        'Confirmado por tercero',
+        'Inferido de estructura',
+        'Sugerido por PREVERIX',
+        'Pendiente de verificación',
+        'Contradictorio / en revisión',
+    ];
+    if (in_array($estadoRaw, $validos, true)) {
+        return $estadoRaw;
+    }
+    return stripos($tipoFuente, 'pública') !== false
+        ? 'Fuente pública oficial'
+        : 'Confirmado por el cliente';
 }
 
 function procesarFuente(int|string $arg1, string $arg2 = '', string $arg3 = ''): array
@@ -103,9 +137,9 @@ function procesarFuente(int|string $arg1, string $arg2 = '', string $arg3 = ''):
             return ['ok' => false, 'error' => "No existe la fuente con ID {$fuenteId}"];
         }
 
-        $codigoFuente = (string)($fuente['codigo'] ?? $fuente['codigo_fuente'] ?? $fuente['nombre'] ?? "F-{$fuenteId}");
-        $tipoFuente   = (string)($fuente['tipo'] ?? $fuente['tipo_fuente'] ?? 'Fuente oficial del cliente');
-        $textoFuente  = (string)($fuente['texto_original'] ?? $fuente['contenido'] ?? $fuente['texto'] ?? $fuente['texto_fuente'] ?? $fuente['extracto'] ?? '');
+        $codigoFuente = (string)($fuente['codigo_fuente'] ?? $fuente['codigo'] ?? $fuente['nombre'] ?? "F-{$fuenteId}");
+        $tipoFuente   = (string)($fuente['tipo_fuente'] ?? $fuente['tipo'] ?? 'Fuente oficial del cliente');
+        $textoFuente  = (string)($fuente['texto_original'] ?? $fuente['url_o_documento'] ?? $fuente['contenido'] ?? $fuente['texto'] ?? $fuente['texto_fuente'] ?? $fuente['extracto'] ?? '');
     } else {
         $codigoFuente = $arg1;
         if ($arg3 !== '') {
@@ -116,7 +150,13 @@ function procesarFuente(int|string $arg1, string $arg2 = '', string $arg3 = ''):
             $textoFuente = $arg2;
         }
 
-        $fuenteId = (int)$pdo->query("SELECT id FROM fuentes ORDER BY id ASC LIMIT 1")->fetchColumn();
+        $stmtExist = $pdo->prepare("SELECT id FROM fuentes WHERE codigo_fuente = ? LIMIT 1");
+        $stmtExist->execute([$codigoFuente]);
+        $fuenteId = (int)$stmtExist->fetchColumn();
+
+        if ($fuenteId <= 0) {
+            $fuenteId = (int)$pdo->query("SELECT id FROM fuentes ORDER BY id ASC LIMIT 1")->fetchColumn();
+        }
         if ($fuenteId <= 0) {
             return ['ok' => false, 'error' => 'No hay ningún registro en la tabla fuentes para asociar fuente_id'];
         }
@@ -144,6 +184,16 @@ function procesarFuente(int|string $arg1, string $arg2 = '', string $arg3 = ''):
     try {
         $pdo->beginTransaction();
 
+        // Consulta de idempotencia (Prueba E4): evitar duplicados vigentes en BD
+        $stmtCheckDup = $pdo->prepare("
+            SELECT id FROM afirmaciones
+            WHERE es_historico = 0
+              AND LOWER(TRIM(sujeto)) = LOWER(TRIM(:sujeto))
+              AND LOWER(TRIM(atributo)) = LOWER(TRIM(:atributo))
+              AND LOWER(TRIM(valor)) = LOWER(TRIM(:valor))
+            LIMIT 1
+        ");
+
         $sqlInsert = "INSERT INTO afirmaciones (
             fuente_id,
             entidad_tipo,
@@ -168,8 +218,25 @@ function procesarFuente(int|string $arg1, string $arg2 = '', string $arg3 = ''):
         $stmtInsert = $pdo->prepare($sqlInsert);
 
         $insertadas = 0;
-        foreach ($aprobadas as $item) {
-            $entidad = resolverEntidadId($pdo, $item['sujeto_tipo'], $item['sujeto_nombre']);
+        $omitidasDuplicadas = 0;
+
+        foreach ($aprobadas as &$item) {
+            $estadoCatalogo = normalizarEstadoCatalogo((string)($item['estado_evidencia'] ?? ''), $tipoFuente);
+            $item['estado_evidencia'] = $estadoCatalogo;
+
+            $stmtCheckDup->execute([
+                ':sujeto'   => $item['sujeto_nombre'],
+                ':atributo' => $item['atributo'],
+                ':valor'    => $item['valor']
+            ]);
+
+            if ($stmtCheckDup->fetchColumn()) {
+                $omitidasDuplicadas++;
+                continue;
+            }
+
+            $traduccion = isset($item['titulo_traducido_es']) ? (string)$item['titulo_traducido_es'] : null;
+            $entidad = resolverEntidadId($pdo, $item['sujeto_tipo'], $item['sujeto_nombre'], $traduccion);
 
             $stmtInsert->execute([
                 ':fuente_id'        => $fuenteId,
@@ -179,23 +246,27 @@ function procesarFuente(int|string $arg1, string $arg2 = '', string $arg3 = ''):
                 ':atributo'         => $item['atributo'],
                 ':valor'            => $item['valor'],
                 ':texto_literal'    => $item['texto_literal'],
-                ':estado_evidencia' => $item['estado_evidencia'] ?? 'verificada',
+                ':estado_evidencia' => $estadoCatalogo,
                 ':vigencia'         => 'Vigente verificada'
             ]);
             $insertadas++;
         }
+        unset($item);
 
         $pdo->commit();
 
         return [
-            'ok'                => true,
-            'fuente_id'         => $fuenteId,
-            'codigo_fuente'     => $codigoFuente,
-            'total_extraidas'   => count($resGemini['datos']),
-            'total_aprobadas'   => $insertadas,
-            'total_descartadas' => count($descartadas),
-            'aprobadas'         => $aprobadas,
-            'descartadas'       => $descartadas
+            'ok'                       => true,
+            'fuente_id'                => $fuenteId,
+            'codigo_fuente'            => $codigoFuente,
+            'total_extraidas'          => count($resGemini['datos']),
+            'total_aprobadas'          => count($aprobadas),
+            'afirmaciones_nuevas'      => $insertadas,
+            'omitidas_por_duplicado'   => $omitidasDuplicadas,
+            'total_descartadas'        => count($descartadas),
+            'instrucciones_detectadas' => $resGemini['instrucciones_detectadas'] ?? [],
+            'aprobadas'                => $aprobadas,
+            'descartadas'              => $descartadas
         ];
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
