@@ -1,95 +1,73 @@
 import json
-import os
-import re
-from pathlib import Path
-import pymysql
+import urllib.request
+import mysql.connector
 from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("PREVERIX-MCP")
+mcp = FastMCP("PREVERIX-ReadOnly-Dia5")
 
+DB_CONFIG = {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "preverix_ro",
+    "password": "preverix_ro_2026",
+    "database": "preverix_pmv",
+}
 
-def detectar_nombre_bd() -> str:
-    """Lee el nombre de la BD desde app/db.php si existe; de lo contrario usa preverix_pmv."""
-    db_php = Path(__file__).parent / "app" / "db.php"
-    if db_php.exists():
-        contenido = db_php.read_text(encoding="utf-8", errors="ignore")
-        match = re.search(r"dbname=([a-zA-Z0-9_]+)", contenido)
-        if match:
-            return match.group(1)
-    return os.getenv("PREVERIX_DB", "preverix_pmv")
-
-
-def get_ro_connection():
-    """Conexión estrictamente con usuario de solo lectura (SELECT)."""
-    return pymysql.connect(
-        host=os.getenv("PREVERIX_HOST", "127.0.0.1"),
-        port=int(os.getenv("PREVERIX_PORT", "3306")),
-        user=os.getenv("PREVERIX_RO_USER", "preverix_ro"),
-        password=os.getenv("PREVERIX_RO_PASS", "preverix123"),
-        database=detectar_nombre_bd(),
-        charset="utf8mb4",
-        cursorclass=pymysql.cursors.DictCursor,
-    )
-
-
-@mcp.tool()
-def buscar_cargos(termino: str = "", limite: int = 20) -> str:
-    """
-    Busca cargos registrados en PREVERIX junto con su traducción, titular vigente
-    y las fuentes de evidencia que los respaldan (solo lectura).
-    """
-    conn = get_ro_connection()
+def query_ro(sql: str, params: tuple = ()):
+    conn = mysql.connector.connect(**DB_CONFIG)
     try:
-        with conn.cursor() as cur:
-            like_param = f"%{termino.strip()}%"
-            sql = """
-                SELECT 
-                    c.id,
-                    c.titulo_original,
-                    c.titulo_traducido,
-                    c.idioma,
-                    c.familia_funcional,
-                    c.nivel_jerarquico,
-                    (
-                        SELECT a.sujeto
-                        FROM afirmaciones a
-                        WHERE a.es_historico = 0
-                          AND a.atributo = 'cargo_actual'
-                          AND LOWER(TRIM(a.valor)) = LOWER(TRIM(c.titulo_original))
-                        ORDER BY a.id DESC LIMIT 1
-                    ) AS titular_vigente,
-                    (
-                        SELECT GROUP_CONCAT(DISTINCT f.codigo_fuente SEPARATOR ', ')
-                        FROM afirmaciones a
-                        INNER JOIN fuentes f ON f.id = a.fuente_id
-                        WHERE a.es_historico = 0
-                          AND (
-                              (a.entidad_tipo = 'cargo' AND a.entidad_id = c.id)
-                              OR LOWER(TRIM(a.valor)) = LOWER(TRIM(c.titulo_original))
-                          )
-                    ) AS fuentes_respaldo
-                FROM cargos c
-                WHERE (%s = '' OR c.titulo_original LIKE %s OR IFNULL(c.titulo_traducido, '') LIKE %s)
-                ORDER BY c.id ASC
-                LIMIT %s
-            """
-            cur.execute(sql, (termino.strip(), like_param, like_param, int(limite)))
-            filas = cur.fetchall()
-
-        return json.dumps(
-            {
-                "total_encontrados": len(filas),
-                "filtro_aplicado": termino.strip() or "(todos)",
-                "modo_conexion": "SOLO_LECTURA (SELECT)",
-                "cargos": filas,
-            },
-            ensure_ascii=False,
-            indent=2,
-            default=str,
-        )
+        cur = conn.cursor(dictionary=True)
+        cur.execute(sql, params)
+        return cur.fetchall()
     finally:
         conn.close()
 
+@mcp.tool()
+def buscar_cargos(familia: str = "", nivel: str = "") -> str:
+    """Consulta cargos registrados por familia funcional y nivel jerárquico (solo SELECT)."""
+    sql = "SELECT id, codigo_cargo, titulo_original, titulo_traducido_es, familia_funcional, nivel_jerarquico, estado_vacante, es_simulado FROM cargos WHERE 1=1"
+    params = []
+    if familia:
+        sql += " AND familia_funcional LIKE %s"
+        params.append(f"%{familia}%")
+    if nivel:
+        sql += " AND nivel_jerarquico LIKE %s"
+        params.append(f"%{nivel}%")
+    return json.dumps(query_ro(sql, tuple(params)), ensure_ascii=False, default=str)
+
+@mcp.tool()
+def ver_afirmaciones(filtro: str = "") -> str:
+    """Consulta afirmaciones vigentes con su código, estado de evidencia y fuente (solo SELECT)."""
+    sql = """
+        SELECT a.id, a.sujeto, a.atributo, a.valor, a.estado_evidencia, a.vigencia, a.es_simulado, f.codigo_fuente
+        FROM afirmaciones a
+        LEFT JOIN fuentes f ON f.id = a.fuente_id
+        WHERE a.es_historico = 0
+    """
+    params = []
+    if filtro:
+        sql += " AND (a.sujeto LIKE %s OR a.valor LIKE %s OR a.atributo LIKE %s)"
+        params.extend([f"%{filtro}%", f"%{filtro}%", f"%{filtro}%"])
+    sql += " LIMIT 40"
+    return json.dumps(query_ro(sql, tuple(params)), ensure_ascii=False, default=str)
+
+@mcp.tool()
+def ver_vacios() -> str:
+    """Obtiene el resultado del auditor determinista de vacíos de la matriz 3x3."""
+    with urllib.request.urlopen("http://localhost/preverix-JenchoRodriguez/app/api/auditoria.php", timeout=10) as resp:
+        return resp.read().decode("utf-8")
+
+@mcp.tool()
+def ver_expediente() -> str:
+    """Devuelve la ficha del expediente R01 y las acciones aceptadas (solo SELECT)."""
+    acciones = query_ro("SELECT id, paso, accion, cargo_o_canal, pertinencia, confianza, estado FROM acciones_r01 ORDER BY paso ASC")
+    expediente = {
+        "cliente": "Compañía Minera Antamina S.A. (Operación Yanacancha)",
+        "oferta": "Tuberías y accesorios industriales en FRP",
+        "ruta": "R01 - Primer contacto y solicitud de cotización",
+        "acciones_r01": acciones,
+    }
+    return json.dumps(expediente, ensure_ascii=False, default=str)
 
 if __name__ == "__main__":
     mcp.run()
