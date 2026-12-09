@@ -281,7 +281,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion_form'] ?? '') === '
                 break;
             }
 
-            $contents[] = $candidateContent;
+            foreach ($candidateContent['parts'] as &$pFix) {
+    if (isset($pFix['functionCall'])) {
+        if (!isset($pFix['functionCall']['args']) || $pFix['functionCall']['args'] === []) {
+            $pFix['functionCall']['args'] = (object)[];
+        }
+    }
+}
+unset($pFix);
+$contents[] = $candidateContent;
             $parts = $candidateContent['parts'] ?? [];
             $huboLlamadaFuncion = false;
             $functionResponses = [];
