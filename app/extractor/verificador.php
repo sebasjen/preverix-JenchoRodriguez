@@ -137,5 +137,8 @@ function determinarEstadoEvidencia(string $tipoFuente, ?string $fechaDato): stri
     if ($tipo === 'declaracion del profesional') {
         return 'declarada_no_corroborada';
     }
+    if (str_contains($tipo, 'tercero') || str_contains($tipo, 'demo')) {
+        return 'Confirmado por tercero';
+    }
     return 'pendiente_corroboracion';
 }

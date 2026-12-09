@@ -20,7 +20,12 @@ function getPDO(): PDO {
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES   => false,
         ];
-        $pdo = new PDO($dsn, DB_USER, DB_PASS, $options);
+        try {
+            $pdo = new PDO($dsn, DB_USER, DB_PASS, $options);
+        } catch (PDOException $e) {
+            error_log('[PREVERIX DB ERROR] ' . $e->getMessage());
+            throw new RuntimeException('Error de conexión con la base de datos. Intente nuevamente más tarde.');
+        }
     }
     return $pdo;
 }
