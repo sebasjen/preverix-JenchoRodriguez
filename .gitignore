@@ -1,0 +1,12 @@
+﻿.env
+*.env
+.DS_Store
+Thumbs.db
+vendor/
+__pycache__/
+*.pyc
+
+app/config.php
+
+.phpunit.result.cache
+

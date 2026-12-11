@@ -1,0 +1,158 @@
+{
+  "name": "PREVERIX - Auditoria Semanal Matriz 3x3 (Dia 5)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [1],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "nodo-trigger-1",
+      "name": "1. Disparador Semanal (Lunes 08:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://localhost/preverix-JenchoRodriguez/app/api/auditoria.php",
+        "options": {}
+      },
+      "id": "nodo-http-auditoria-2",
+      "name": "2. Consultar Auditoria Matriz 3x3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-vacios-gt-0",
+              "leftValue": "={{ $json.total_vacios }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "nodo-if-vacios-3",
+      "name": "3. Existen Vacios (> 0)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=TU_GEMINI_API_KEY",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contents\": [\n    {\n      \"parts\": [\n        {\n          \"text\": \"Redacta un resumen ejecutivo de exactamente 5 lineas sobre estos vacios detectados en la matriz 3x3 de PREVERIX para Minera Las Bambas (oferta FRP): \" + JSON.stringify($json.vacios)\n        }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "nodo-gemini-resumen-4",
+      "name": "4. Redactar Resumen 5 Lineas (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost/preverix-JenchoRodriguez/app/api/informe.php",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"total_vacios\": {{ $('2. Consultar Auditoria Matriz 3x3').item.json.total_vacios }},\n  \"origen\": \"n8n-flujo-auditoria\",\n  \"resumen\": {{ JSON.stringify($json.candidates[0].content.parts[0].text) }}\n}",
+        "options": {}
+      },
+      "id": "nodo-guardar-informe-5",
+      "name": "5. Guardar Informe en BD",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1220, 200]
+    },
+    {
+      "parameters": {},
+      "id": "nodo-sin-vacios-6",
+      "name": "6. Sin Vacios - Fin",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [960, 420]
+    }
+  ],
+  "connections": {
+    "1. Disparador Semanal (Lunes 08:00)": {
+      "main": [
+        [
+          {
+            "node": "2. Consultar Auditoria Matriz 3x3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Consultar Auditoria Matriz 3x3": {
+      "main": [
+        [
+          {
+            "node": "3. Existen Vacios (> 0)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Existen Vacios (> 0)?": {
+      "main": [
+        [
+          {
+            "node": "4. Redactar Resumen 5 Lineas (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "6. Sin Vacios - Fin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Redactar Resumen 5 Lineas (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "5. Guardar Informe en BD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
